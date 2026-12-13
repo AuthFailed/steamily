@@ -260,6 +260,66 @@ class BrowserLoginTest(unittest.IsolatedAsyncioTestCase):
 
 
 class BrowserRenewalTest(unittest.IsolatedAsyncioTestCase):
+    async def test_renewal_reads_secure_cookie_when_points_returns_html(self):
+        original, access = cookie(), token()
+        rotated = ALICE + "%7C%7C" + token(exp=int(time.time()) + 7200)
+        save = AsyncMock()
+        http = HTTP(
+            Response(status=302, headers={"Location": STORE}, cookies={"steamRefresh_steam": rotated}),
+            Response(
+                status=302,
+                headers={"Location": POINTS},
+                cookies={"steamLoginSecure": ALICE + "%7C%7C" + access},
+            ),
+            Response("<html>Account page</html>"),
+        )
+        self.assertEqual(await browser.renew_access_token(http, original, ALICE, on_refresh=save), (access, rotated))
+        save.assert_awaited_once_with(rotated)
+
+    async def test_secure_cookie_fallback_accepts_json_without_webapi_token(self):
+        durable, access = cookie(), token()
+        http = HTTP(
+            Response(status=302, headers={"Location": POINTS}),
+            Response({"success": 1}, cookies={"steamLoginSecure": ALICE + "||" + access}),
+        )
+        self.assertEqual(await browser.renew_access_token(http, durable, ALICE), (access, durable))
+
+    async def test_secure_cookie_fallback_rejects_invalid_identity_and_expiry(self):
+        for secure in [cookie(BOB), BOB + "%7C%7C" + token(), ALICE + "%7C%7C" + token(exp=1), "malformed"]:
+            http = HTTP(
+                Response(status=302, headers={"Location": POINTS}),
+                Response("<html>Account page</html>", cookies={"steamLoginSecure": secure}),
+            )
+            with self.subTest(secure=secure), self.assertRaises(TokenRejected):
+                await browser.renew_access_token(http, cookie(), ALICE)
+
+    async def test_secure_cookie_from_another_host_is_not_used(self):
+        http = HTTP(
+            Response(status=302, headers={"Location": POINTS}, cookies={"steamLoginSecure": cookie()}),
+            Response("<html>Account page</html>"),
+        )
+        with self.assertRaises(RuntimeError):
+            await browser.renew_access_token(http, cookie(), ALICE)
+
+    async def test_secure_cookie_does_not_hide_http_or_explicit_auth_errors(self):
+        for response in [
+            Response("unavailable", status=500),
+            Response("rejected", status=401),
+            Response({"error": 5}),
+            Response({"success": 0}),
+            Response("rejected", headers={"x-eresult": "5"}),
+        ]:
+            http = HTTP(
+                Response(status=302, headers={"Location": POINTS}),
+                response,
+            )
+            response.cookies["steamLoginSecure"] = cookie()
+            with (
+                self.subTest(status=response.status, body=response.body),
+                self.assertRaises((RuntimeError, TokenRejected)),
+            ):
+                await browser.renew_access_token(http, cookie(), ALICE)
+
     async def test_standalone_renewal_uses_only_refresh_cookie_and_accepts_rotation(self):
         original, rotated, access = cookie(), ALICE + "%7C%7C" + token(exp=int(time.time()) + 7200), token()
         http = HTTP(

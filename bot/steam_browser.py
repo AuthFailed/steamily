@@ -246,7 +246,10 @@ async def renew_access_token(
                     url = _steam_url(urljoin(url, destination))
                     continue
                 _status(response)
-                body = json.loads(await response.text())
+                try:
+                    body = json.loads(await response.text())
+                except json.JSONDecodeError:
+                    body = {}
                 if not isinstance(body, dict) or body.get("success", 1) != 1 or body.get("error"):
                     code = body.get("error") if isinstance(body, dict) else None
                     if type(code) is int and code in AUTH_REJECTIONS:
@@ -255,12 +258,15 @@ async def renew_access_token(
                 data = body.get("data", body)
                 access = data.get("webapi_token") if isinstance(data, dict) else None
                 if not isinstance(access, str) or not access:
+                    secure = http.cookie_jar.filter_cookies(URL(POINTS)).get("steamLoginSecure")
+                    if secure is not None:
+                        _refresh_identity(secure.value, steam_id)
+                        access = unquote(secure.value).split("||", 1)[-1]
+                if not isinstance(access, str) or not access:
                     raise RuntimeError("Steam returned no browser access token")
                 _token_identity(access, steam_id)
                 return access, effective
         raise RuntimeError("Steam browser redirect limit exceeded")
-    except json.JSONDecodeError:
-        raise RuntimeError("Steam returned an incomplete browser session response") from None
     except (aiohttp.ClientError, TimeoutError, ValueError, KeyError, TypeError):
         raise RuntimeError("Steam browser session renewal failed") from None
 
